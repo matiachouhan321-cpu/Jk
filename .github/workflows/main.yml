@@ -1,0 +1,307 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.carromgame"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.carromgame"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+
+
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://android.com">
+
+    <application
+        android:allowBackup="true"
+        android:label="Carrom Game"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
+package com.example.carromgame
+
+import android.content.Context
+import android.graphics.*
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.View
+import androidx.appcompat.app.AppCompatActivity
+import kotlin.math.*
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(CarromView(this))
+    }
+}
+
+data class Coin(var x: Float, var y: Float, var vx: Float = 0f, var vy: Float = 0f, val radius: Float, val color: Int, val points: Int, var active: Boolean = true)
+
+class CarromView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var boardLeft = 0f
+    private var boardTop = 0f
+    private var boardSize = 0f
+    private var pocketRadius = 42f
+    private val coins = mutableListOf<Coin>()
+    private lateinit var striker: Coin
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var isDragging = false
+    private var score = 0
+    private var initialized = false
+
+    private fun initGame() {
+        val margin = 40f
+        boardSize = width - margin * 2
+        boardLeft = margin
+        boardTop = (height - boardSize) / 2f
+        val cx = boardLeft + boardSize / 2f
+        val cy = boardTop + boardSize / 2f
+        val r = 24f
+
+        coins.clear()
+        // Queen
+        coins.add(Coin(cx, cy, radius = r, color = Color.RED, points = 50))
+        // Inner ring
+        for (i in 0 until 6) {
+            val angle = Math.toRadians((i * 60).toDouble())
+            val color = if (i % 2 == 0) Color.WHITE else Color.BLACK
+            coins.add(Coin(cx + (r * 2.1f * cos(angle)).toFloat(), cy + (r * 2.1f * sin(angle)).toFloat(), radius = r, color = color, points = 10))
+        }
+        resetStriker()
+        initialized = true
+    }
+
+    private fun resetStriker() {
+        striker = Coin(boardLeft + boardSize / 2f, boardTop + boardSize - 130f, radius = 32f, color = Color.parseColor("#00ACC1"), points = 0)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!initialized && width > 0) initGame()
+
+        canvas.drawColor(Color.parseColor("#263238"))
+        // Board Frame
+        paint.color = Color.parseColor("#4E342E")
+        canvas.drawRoundRect(boardLeft - 25f, boardTop - 25f, boardLeft + boardSize + 25f, boardTop + boardSize + 25f, 30f, 30f, paint)
+        // Board Surface
+        paint.color = Color.parseColor("#F5DEB3")
+        canvas.drawRect(boardLeft, boardTop, boardLeft + boardSize, boardTop + boardSize, paint)
+
+        // Center Circle
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 4f
+        paint.color = Color.RED
+        canvas.drawCircle(boardLeft + boardSize / 2f, boardTop + boardSize / 2f, 90f, paint)
+        paint.style = Paint.Style.FILL
+
+        // Pockets
+        val pockets = listOf(
+            Pair(boardLeft + 45f, boardTop + 45f),
+            Pair(boardLeft + boardSize - 45f, boardTop + 45f),
+            Pair(boardLeft + 45f, boardTop + boardSize - 45f),
+            Pair(boardLeft + boardSize - 45f, boardTop + boardSize - 45f)
+        )
+        paint.color = Color.BLACK
+        for (p in pockets) canvas.drawCircle(p.first, p.second, pocketRadius, paint)
+
+        // Baseline
+        paint.color = Color.DKGRAY
+        paint.strokeWidth = 3f
+        canvas.drawLine(boardLeft + 110f, boardTop + boardSize - 130f, boardLeft + boardSize - 110f, boardTop + boardSize - 130f, paint)
+
+        // Update & Draw Coins
+        var moving = false
+        for (c in coins) {
+            if (!c.active) continue
+            updatePhysics(c, pockets, isStriker = false)
+            if (abs(c.vx) > 0.1f || abs(c.vy) > 0.1f) moving = true
+            paint.color = c.color
+            canvas.drawCircle(c.x, c.y, c.radius, paint)
+            paint.style = Paint.Style.STROKE
+            paint.color = Color.GRAY
+            canvas.drawCircle(c.x, c.y, c.radius, paint)
+            paint.style = Paint.Style.FILL
+        }
+
+        // Update & Draw Striker
+        updatePhysics(striker, pockets, isStriker = true)
+        if (abs(striker.vx) > 0.1f || abs(striker.vy) > 0.1f) moving = true
+        paint.color = striker.color
+        canvas.drawCircle(striker.x, striker.y, striker.radius, paint)
+
+        // Collisions
+        val all = coins.filter { it.active } + striker
+        for (i in all.indices) {
+            for (j in i + 1 until all.size) {
+                resolveCollision(all[i], all[j])
+            }
+        }
+
+        // Aim Line
+        if (isDragging) {
+            paint.color = Color.RED
+            paint.strokeWidth = 6f
+            canvas.drawLine(striker.x, striker.y, striker.x + (striker.x - dragStartX), striker.y + (striker.y - dragStartY), paint)
+        }
+
+        // Score
+        paint.color = Color.WHITE
+        paint.textSize = 55f
+        canvas.drawText("Score: $score", boardLeft, boardTop - 50f, paint)
+
+        if (!moving && striker.y != boardTop + boardSize - 130f && !isDragging) {
+            resetStriker()
+        }
+        invalidate()
+    }
+
+    private fun updatePhysics(c: Coin, pockets: List<Pair<Float, Float>>, isStriker: Boolean) {
+        c.x += c.vx
+        c.y += c.vy
+        c.vx *= 0.97f
+        c.vy *= 0.97f
+        if (abs(c.vx) < 0.2f) c.vx = 0f
+        if (abs(c.vy) < 0.2f) c.vy = 0f
+
+        if (c.x - c.radius < boardLeft) { c.x = boardLeft + c.radius; c.vx = -c.vx }
+        if (c.x + c.radius > boardLeft + boardSize) { c.x = boardLeft + boardSize - c.radius; c.vx = -c.vx }
+        if (c.y - c.radius < boardTop) { c.y = boardTop + c.radius; c.vy = -c.vy }
+        if (c.y + c.radius > boardTop + boardSize) { c.y = boardTop + boardSize - c.radius; c.vy = -c.vy }
+
+        for (p in pockets) {
+            if (hypot(c.x - p.first, c.y - p.second) < pocketRadius) {
+                if (isStriker) {
+                    resetStriker()
+                } else {
+                    c.active = false
+                    score += c.points
+                }
+            }
+        }
+    }
+
+    private fun resolveCollision(a: Coin, b: Coin) {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val dist = hypot(dx, dy)
+        if (dist < a.radius + b.radius && dist > 0f) {
+            val nx = dx / dist
+            val ny = dy / dist
+            val overlap = (a.radius + b.radius - dist) / 2f
+            a.x -= nx * overlap
+            a.y -= ny * overlap
+            b.x += nx * overlap
+            b.y += ny * overlap
+
+            val dvx = b.vx - a.vx
+            val dvy = b.vy - a.vy
+            val dot = dvx * nx + dvy * ny
+            if (dot < 0) {
+                a.vx += dot * nx
+                a.vy += dot * ny
+                b.vx -= dot * nx
+                b.vy -= dot * ny
+            }
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                if (hypot(event.x - striker.x, event.y - striker.y) < 80f) {
+                    isDragging = true
+                    dragStartX = event.x
+                    dragStartY = event.y
+                } else if (abs(event.y - striker.y) < 80f) {
+                    striker.x = event.x.coerceIn(boardLeft + 110f, boardLeft + boardSize - 110f)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDragging) {
+                    dragStartX = event.x
+                    dragStartY = event.y
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (isDragging) {
+                    striker.vx = (striker.x - dragStartX) * 0.25f
+                    striker.vy = (striker.y - dragStartY) * 0.25f
+                    isDragging = false
+                }
+            }
+        }
+        return true
+    }
+}
+name: Build Carrom APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+
+    - name: Build Debug APK
+      run: gradle assembleDebug
+
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: Carrom-Game-APK
+        path: app/build/outputs/apk/debug/app-debug.apk
+
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.appcompat:appcompat:1.6.1")
+}
